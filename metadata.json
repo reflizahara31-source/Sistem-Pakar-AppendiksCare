@@ -1,0 +1,6 @@
+{
+  "name": "ApendiksCare — Sistem Pakar Appendisitis",
+  "description": "Sistem pakar konsultasi mandiri, pendaftaran pasien, dan dashboard klinis dokter & admin untuk penapisan awal penyakit apendisitis menggunakan metode Forward Chaining dan Certainty Factor.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
