@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { Client } from '@libsql/client';
 import { evaluateInference } from './inference.ts';
 import type { DiseaseItem, FactItem, RuleItem } from './knowledgeBase.ts';
 
@@ -30,7 +30,6 @@ function parseCsvLine(line: string): string[] {
 }
 
 function parseIndonesianTimestamp(ts: string): string {
-  // Format: "11/10/2026 9:37:03" -> DD/MM/YYYY H:MM:SS
   const parts = ts.trim().split(/\s+/);
   if (parts.length !== 2) return '2026-10-13 12:00:00';
   const [d, m, y] = parts[0].split('/');
@@ -61,7 +60,6 @@ function mapRowToFacts(cols: string[]): Record<string, number> {
 
   const selected: Record<string, number> = {};
 
-  // [G01] Nyeri ulu hati / berpindah ke perut kanan bawah
   if (g01.includes('hanya di ulu hati')) {
     selected.G001 = 0.8;
   } else if (g01.includes('berpindah ke perut kanan bawah')) {
@@ -69,24 +67,20 @@ function mapRowToFacts(cols: string[]): Record<string, number> {
     selected.G002 = 0.8;
   }
 
-  // [G02] Sifat nyeri kanan bawah
   if (g02.includes('menetap di satu titik kanan bawah')) {
     selected.G003 = 0.9;
   } else if (g02.includes('hilang-timbul') || g02.includes('lebih dari 2 minggu')) {
     selected.G011 = 0.8;
   }
 
-  // [G03] Nyeri tekan / lepas kanan bawah
   if (g03.includes('makin sakit/nyut-nyutan')) {
     selected.G004 = 0.9;
   }
 
-  // [G04] Perut tegang / kaku seperti papan
   if (g04.trim().toLowerCase() === 'ya') {
     selected.G010 = 0.9;
   }
 
-  // [G05] Gejala penyerta (multi-select)
   if (g05.includes('Mual dan/atau muntah')) {
     selected.G005 = 0.8;
   }
@@ -100,27 +94,22 @@ function mapRowToFacts(cols: string[]): Record<string, number> {
     selected.G008 = 0.9;
   }
 
-  // [F01] Pola makan rendah serat / tertelan biji-bijian
   if (f01.includes('Jarang mengonsumsi makanan berserat') || f01.includes('tertelan biji')) {
     selected.F001 = 0.8;
   }
 
-  // [F02] Infeksi pencernaan / flu berat sebelumnya
   if (f02.trim().toLowerCase() === 'ya') {
     selected.F002 = 0.8;
   }
 
-  // [F03] Riwayat cacingan / penyakit usus lain
   if (f03.trim().toLowerCase() === 'ya') {
     selected.F003 = 0.8;
   }
 
-  // [X01] Mereda setelah antasida
   if (x01.includes('mereda/hilang total')) {
     selected.X001 = 0.8;
   }
 
-  // [X02] Berhubungan dengan siklus haid / saluran kencing
   if (x02.includes('siklus haid') || x02.includes('tanggal haid') || x02.includes('saluran kencing')) {
     selected.X002 = 0.8;
   }
@@ -128,12 +117,12 @@ function mapRowToFacts(cols: string[]): Record<string, number> {
   return selected;
 }
 
-export function seedPatientsFromCsv(
-  db: DatabaseSync,
+export async function seedPatientsFromCsv(
+  db: Client,
   facts: FactItem[],
   diseases: DiseaseItem[],
   rules: RuleItem[],
-): void {
+): Promise<void> {
   const csvPath = path.resolve(
     process.cwd(),
     'public/assets/aistudio/Kuesioner_Observasi_Gejala___Penyebab_Usus_Buntu__Appendisitis___Jawaban__2e471fe8',
@@ -145,24 +134,6 @@ export function seedPatientsFromCsv(
   const raw = fs.readFileSync(csvPath, 'utf8').trim();
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length <= 1) return;
-
-  const insertPatient = db.prepare(`
-    INSERT OR IGNORE INTO patients (
-      mr_number, username, password_hash, full_name, age, gender, phone, address, medical_history, created_at
-    )
-    VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const getPatientByMr = db.prepare('SELECT id FROM patients WHERE mr_number = ?');
-
-  const insertConsult = db.prepare(`
-    INSERT OR IGNORE INTO consultations (
-      consult_code, patient_id, selected_facts_json,
-      primary_disease_code, primary_disease_name, urgency,
-      cf_interview, cf_uniform, result_json, review_status, created_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Tinjauan', ?)
-  `);
 
   for (let i = 1; i < lines.length; i++) {
     const cols = parseCsvLine(lines[i]);
@@ -177,35 +148,57 @@ export function seedPatientsFromCsv(
     const consultCode = `KNS-KUES-${String(i).padStart(3, '0')}`;
     const username = slugUsername(fullName, i);
 
-    insertPatient.run(
-      mrNumber,
-      username,
-      fullName,
-      age,
-      gender,
-      '-',
-      'Data Kuesioner Observasi',
-      cols[11]?.trim().toLowerCase() === 'ya' ? 'Riwayat cacingan/penyakit usus' : '',
-      createdAt,
-    );
+    await db.execute({
+      sql: `
+        INSERT OR IGNORE INTO patients (
+          mr_number, username, password_hash, full_name, age, gender, phone, address, medical_history, created_at
+        )
+        VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)
+      `,
+      args: [
+        mrNumber,
+        username,
+        fullName,
+        age,
+        gender,
+        '-',
+        'Data Kuesioner Observasi',
+        cols[11]?.trim().toLowerCase() === 'ya' ? 'Riwayat cacingan/penyakit usus' : '',
+        createdAt,
+      ],
+    });
 
-    const pRow = getPatientByMr.get(mrNumber) as { id: number } | undefined;
+    const patientRes = await db.execute({
+      sql: 'SELECT id FROM patients WHERE mr_number = ?',
+      args: [mrNumber],
+    });
+    const pRow = patientRes.rows[0] as unknown as { id: number } | undefined;
     if (!pRow) continue;
 
     const selectedFacts = mapRowToFacts(cols);
     const result = evaluateInference(selectedFacts, facts, diseases, rules);
 
-    insertConsult.run(
-      consultCode,
-      pRow.id,
-      JSON.stringify(selectedFacts),
-      result.primary.disease_code,
-      result.primary.disease_name,
-      result.primary.urgency,
-      result.primary.cf_interview,
-      result.primary.cf_uniform,
-      JSON.stringify(result),
-      createdAt,
-    );
+    await db.execute({
+      sql: `
+        INSERT OR IGNORE INTO consultations (
+          consult_code, patient_id, selected_facts_json,
+          primary_disease_code, primary_disease_name, urgency,
+          cf_interview, cf_uniform, result_json, review_status, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Menunggu Tinjauan', ?)
+      `,
+      args: [
+        consultCode,
+        Number(pRow.id),
+        JSON.stringify(selectedFacts),
+        result.primary.disease_code,
+        result.primary.disease_name,
+        result.primary.urgency,
+        result.primary.cf_interview,
+        result.primary.cf_uniform,
+        JSON.stringify(result),
+        createdAt,
+      ],
+    });
   }
 }
